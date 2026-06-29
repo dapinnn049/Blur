@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Peace Sign Blur Cam</title>
+<style>
+  :root {
+    --pink: #ff5da2;
+    --pink-light: #ffd1e8;
+    --dark: #1a1a1a;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  body {
+    margin: 0;
+    font-family: "Segoe UI", system-ui, sans-serif;
+    background: linear-gradient(160deg, #2b0a1f, #1a1a1a);
+    color: white;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    min-height: 100vh;
+    padding: 20px;
+  }
+
+  h1 {
+    color: var(--pink);
+    margin-bottom: 4px;
+    text-align: center;
+  }
+
+  p.subtitle {
+    color: #ddd;
+    margin-top: 0;
+    margin-bottom: 20px;
+    text-align: center;
+    font-size: 14px;
+  }
+
+  .stage {
+    position: relative;
+    width: 100%;
+    max-width: 640px;
+    aspect-ratio: 4 / 3;
+    border-radius: 16px;
+    overflow: hidden;
+    box-shadow: 0 0 30px rgba(255, 93, 162, 0.4);
+    background: #000;
+  }
+
+  video {
+    display: none;
+  }
+
+  canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  .badge {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    padding: 6px 14px;
+    border-radius: 20px;
+    font-size: 13px;
+    font-weight: 600;
+    background: rgba(0, 0, 0, 0.5);
+    border: 1px solid var(--pink);
+    color: var(--pink-light);
+    transition: all 0.2s ease;
+  }
+
+  .badge.active {
+    background: var(--pink);
+    color: white;
+    box-shadow: 0 0 15px var(--pink);
+  }
+
+  .controls {
+    margin-top: 18px;
+    display: flex;
+    gap: 12px;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+
+  button, .slider-wrap {
+    background: #2a2a2a;
+    border: 1px solid #444;
+    color: white;
+    padding: 10px 18px;
+    border-radius: 10px;
+    cursor: pointer;
+    font-size: 14px;
+    transition: background 0.2s;
+  }
+
+  button:hover {
+    background: var(--pink);
+    border-color: var(--pink);
+  }
+
+  .slider-wrap {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    cursor: default;
+  }
+
+  input[type="range"] {
+    accent-color: var(--pink);
+  }
+
+  .status {
+    margin-top: 14px;
+    font-size: 13px;
+    color: #aaa;
+    text-align: center;
+    max-width: 480px;
+  }
+
+  .loading {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(0,0,0,0.7);
+    font-size: 14px;
+    color: var(--pink-light);
+    z-index: 5;
+  }
+</style>
+</head>
+<body>
+
+<h1>✌️ Peace Sign Blur Cam</h1>
+<p class="subtitle">Tunjukkan gesture "peace sign" / 2 jari ke kamera untuk blur otomatis</p>
+
+<div class="stage" id="stage">
+  <div class="loading" id="loadingMsg">Memuat model deteksi tangan...</div>
+  <video id="webcam" autoplay playsinline muted></video>
+  <canvas id="output"></canvas>
+  <div class="badge" id="badge">Normal</div>
+</div>
+
+<div class="controls">
+  <button id="btnStart">Mulai Kamera</button>
+  <button id="btnSnap">📸 Screenshot</button>
+  <button id="btnFlip">🔄 Balik Kamera</button>
+  <div class="slider-wrap">
+    <label for="blurRange">Intensitas Blur</label>
+    <input type="range" id="blurRange" min="2" max="40" value="18" />
+  </div>
+</div>
+
+<p class="status" id="statusText">Klik "Mulai Kamera" lalu izinkan akses kamera di browser.</p>
+
+<!-- MediaPipe Hands via CDN -->
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+
+<script>
+const videoEl = document.getElementById('webcam');
+const canvasEl = document.getElementById('output');
+const ctx = canvasEl.getContext('2d');
+const badge = document.getElementById('badge');
+const statusText = document.getElementById('statusText');
+const loadingMsg = document.getElementById('loadingMsg');
+const blurRange = document.getElementById('blurRange');
+const btnStart = document.getElementById('btnStart');
+const btnSnap = document.getElementById('btnSnap');
+const btnFlip = document.getElementById('btnFlip');
+
+let currentFacing = 'user';
+let camera = null;
+let isPeaceDetected = false;
+let smoothCounter = 0; // untuk mengurangi flicker deteksi
+const SMOOTH_THRESHOLD = 3; // jumlah frame berturut-turut sebelum dianggap valid
+
+// Inisialisasi MediaPipe Hands
+const hands = new Hands({
+  locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+});
+
+hands.setOptions({
+  maxNumHands: 2,
+  modelComplexity: 1,
+  minDetectionConfidence: 0.7,
+  minTrackingConfidence: 0.6
+});
+
+hands.onResults(onResults);
+
+function setupCanvasSize() {
+  canvasEl.width = videoEl.videoWidth || 640;
+  canvasEl.height = videoEl.videoHeight || 480;
+}
+
+// Fungsi cek apakah satu tangan membentuk gesture "peace sign" (telunjuk + tengah berdiri, lainnya dilipat)
+function isPeaceSign(landmarks) {
+  // index landmark MediaPipe Hands:
+  // 0 wrist, 4 thumb tip, 8 index tip, 12 middle tip, 16 ring tip, 20 pinky tip
+  // sendi PIP (pertengahan) untuk cek "menekuk": 6 index pip, 10 middle pip, 14 ring pip, 18 pinky pip
+
+  const fingerUp = (tipIdx, pipIdx) => landmarks[tipIdx].y < landmarks[pipIdx].y;
+
+  const indexUp = fingerUp(8, 6);
+  const middleUp = fingerUp(12, 10);
+  const ringDown = !fingerUp(16, 14);
+  const pinkyDown = !fingerUp(20, 18);
+
+  return indexUp && middleUp && ringDown && pinkyDown;
+}
+
+function onResults(results) {
+  setupCanvasSize();
+
+  // Gambar ulang frame video asli ke canvas dulu
+  ctx.save();
+  ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
+
+  let peaceNow = false;
+
+  if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+    for (const landmarks of results.multiHandLandmarks) {
+      if (isPeaceSign(landmarks)) {
+        peaceNow = true;
+        break;
+      }
+    }
+  }
+
+  // Smoothing supaya tidak flicker on/off terlalu cepat
+  if (peaceNow) {
+    smoothCounter = Math.min(smoothCounter + 1, SMOOTH_THRESHOLD);
+  } else {
+    smoothCounter = Math.max(smoothCounter - 1, 0);
+  }
+  isPeaceDetected = smoothCounter >= SMOOTH_THRESHOLD;
+
+  // Terapkan blur filter ke canvas context jika gesture terdeteksi
+  const blurAmount = isPeaceDetected ? parseInt(blurRange.value, 10) : 0;
+  ctx.filter = blurAmount > 0 ? `blur(${blurAmount}px)` : 'none';
+
+  // Gambar frame video (mirror jika kamera depan)
+  if (currentFacing === 'user') {
+    ctx.translate(canvasEl.width, 0);
+    ctx.scale(-1, 1);
+  }
+  ctx.drawImage(videoEl, 0, 0, canvasEl.width, canvasEl.height);
+  ctx.restore();
+
+  // Update badge UI
+  if (isPeaceDetected) {
+    badge.textContent = '✌️ Terdeteksi — Blur Aktif';
+    badge.classList.add('active');
+  } else {
+    badge.textContent = 'Normal';
+    badge.classList.remove('active');
+  }
+}
+
+async function startCamera() {
+  loadingMsg.style.display = 'flex';
+  statusText.textContent = 'Meminta izin kamera...';
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: currentFacing, width: 640, height: 480 },
+      audio: false
+    });
+    videoEl.srcObject = stream;
+    await videoEl.play();
+    setupCanvasSize();
+
+    if (camera) {
+      camera.stop();
+    }
+
+    camera = new Camera(videoEl, {
+      onFrame: async () => {
+        await hands.send({ image: videoEl });
+      },
+      width: 640,
+      height: 480
+    });
+    camera.start();
+
+    loadingMsg.style.display = 'none';
+    statusText.textContent = 'Kamera aktif. Coba bentuk gesture ✌️ ke arah kamera!';
+  } catch (err) {
+    loadingMsg.style.display = 'none';
+    statusText.textContent = 'Gagal mengakses kamera: ' + err.message + '. Pastikan izin kamera diaktifkan dan dibuka lewat HTTPS.';
+    console.error(err);
+  }
+}
+
+btnStart.addEventListener('click', startCamera);
+
+btnFlip.addEventListener('click', async () => {
+  currentFacing = currentFacing === 'user' ? 'environment' : 'user';
+  if (videoEl.srcObject) {
+    videoEl.srcObject.getTracks().forEach(t => t.stop());
+  }
+  await startCamera();
+});
+
+btnSnap.addEventListener('click', () => {
+  const link = document.createElement('a');
+  link.download = `peace-blur-${Date.now()}.png`;
+  link.href = canvasEl.toDataURL('image/png');
+  link.click();
+});
+</script>
+
+</body>
+</html>
